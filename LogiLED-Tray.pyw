@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""LogiLED 4.0 | Windows, Python 3.10+ and Tk. No external packages.
+"""LogiLED | Windows, Python 3.10+ and Tk. No external packages.
 HID++ reference: https://openlogi.org/hidpp/features/x2202-extended-adjustable-dpi
 Reads only the specified model. Output limited to showSensorDpiStatus and
 temporary host control with user permission. No flash, DPI or button writes.
@@ -11,6 +11,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox
 
+VERSION = "1.0.0"
 MODEL = 'PRO X SUPERLIGHT 2 SE'
 PORTS = {0xc09b: 255, 0xc547: 1}
 HANDLE, DWORD, WORD, PTR = C.c_void_p, C.c_uint32, C.c_uint16, C.c_void_p
@@ -58,7 +59,7 @@ def paths():
         buf = C.create_unicode_buffer(n.value)
         if not getList(guid,None,buf,n,0):
             return [x for x in buf[:].split(chr(0)) if x]
-    raise OSError('Windows nie zwrócił listy urządzeń HID.')
+    raise OSError('Windows could not list HID devices.')
 
 def suitable(handle, pid):
     a = Attributes()
@@ -102,11 +103,11 @@ class Port:
                 if waitFor(ov.event,ms)!=0:
                     cancelIO(self.h,C.byref(ov))
                     resultIO(self.h,C.byref(ov),C.byref(n),1)
-                    raise TimeoutError('Brak odpowiedzi USB.')
+                    raise TimeoutError('The USB connection timed out.')
             if not resultIO(self.h,C.byref(ov),C.byref(n),1):
                 raise C.WinError(C.get_last_error())
             if n.value!=20:
-                raise OSError('Niepełny raport HID.')
+                raise OSError('Incomplete HID report.')
             return buf.raw
         finally:
             closeHandle(ov.event)
@@ -123,13 +124,13 @@ class Port:
                 continue
             if a[2] in (255,143) and a[3:5]==bytes([idx,code]):
                 if a[2]==143 and a[5] in (7,8,9):
-                    raise OSError('Odbiornik czeka na mysz.')
-                raise RuntimeError(f'HID++ 0x{a[5]:02X} przy {idx:02X}/{fn}. Mysz odrzuciła komendę.')
+                    raise OSError('The receiver is waiting for the mouse.')
+                raise RuntimeError(f'The mouse rejected command {idx:02X}/{fn} (HID++ error 0x{a[5]:02X}).')
             if a[2:4]==bytes([idx,code]):
                 if idx==0 and fn==1 and a[6]!=90:
                     continue
                 return a[4:]
-        raise TimeoutError('Brak pasującej odpowiedzi HID++.')
+        raise TimeoutError('No matching HID++ response.')
 
 def require(cond, msg):
     if not cond:
@@ -143,47 +144,47 @@ class Session:
 
     def identify(self):
         q = self.ask
-        require(q(0,1,0,0,90)[:3]==bytes([4,2,90]),'Inna wersja HID++.')
+        require(q(0,1,0,0,90)[:3]==bytes([4,2,90]),'Unsupported HID++ version. LogiLED requires HID++ 4.2.')
         def index(id):
             return q(0,0,id>>8,id&255)[0]
-        require(index(5)==3 and q(3,2)[0]==3,'Nie rozpoznano myszy.')
+        require(index(5)==3 and q(3,2)[0]==3,'Could not identify the mouse.')
         n = q(3,0)[0]
-        require(0<n<=64,'Nieznana długość nazwy.')
+        require(0<n<=64,'Invalid device name length.')
         name = b''.join(q(3,1,i) for i in range(0,n,16))[:n].rstrip(b'\0 ').decode('ascii','replace')
-        require(name==MODEL,'Nie pasuje model myszy.')
-        require(index(0x2202)==9 and index(0x8100)==13,'Inny układ funkcji myszy.')
+        require(name==MODEL,'This mouse model is not supported.')
+        require(index(0x2202)==9 and index(0x8100)==13,'The mouse reports an unsupported feature layout.')
 
     def mode(self):
         m = self.ask(13,2)[0]
-        require(m in (1,2),'Nieznany tryb pracy.')
+        require(m in (1,2),'Unknown mouse control mode.')
         return m
 
     def dpi(self):
         a = self.ask(9,5,0)
-        require(len(a)>=10 and a[0]==0 and any(a[1:3]),'Nie udało się potwierdzić DPI.')
+        require(len(a)>=10 and a[0]==0 and any(a[1:3]),'Could not verify the current DPI.')
         return (int.from_bytes(a[1:3],'big'),int.from_bytes(a[5:7],'big'))
 
     def start(self, allow_host, level):
         self.identify()
         m = self.mode()
         caps = self.ask(9,1,0)
-        require(caps[0]==0 and caps[1]>=5,f'Liczba zgłoszonych poziomów DPI: {caps[1]}. Brak potwierdzenia poziomu 5.')
+        require(caps[0]==0 and caps[1]>=5,f'The mouse reported {caps[1]} DPI levels. Five slots are required.')
         self.orig = self.dpi()
         if m==1:
-            require(allow_host,'Mysz korzysta z pamięci wewnętrznej. Aby przetestować przełączenie, zaznacz zgodę na tryb komputera.')
+            require(allow_host,'The mouse is in onboard mode. Select Allow temporary host mode to continue.')
             self.switched = True
             self.ask(13,1,2)
             time.sleep(.15)
         self.refresh(level)
 
     def refresh(self, level, on=True):
-        require(type(level) is int and 1 <= level <= 5, "Niepoprawny kolor.")
-        require(self.mode()==2,'Zmienił się tryb pracy myszy. Sprawdź, czy G HUB jest zamknięty.')
-        require(self.dpi()==self.orig,'Zmieniła się czułość. Przerywam.')
+        require(type(level) is int and 1 <= level <= 5, "Invalid color slot.")
+        require(self.mode()==2,'Mouse control mode changed. Make sure G HUB is closed.')
+        require(self.dpi()==self.orig,'DPI changed. Stopping the light.')
         self.last = level
         self.sent = True
-        require(self.ask(9,7,0,level,2 if on else 3,1)[0]==0,'Nie potwierdzono polecenia LED.')
-        require(self.dpi()==self.orig,'Zmiana DPI podczas pracy. Zatrzymano.')
+        require(self.ask(9,7,0,level,2 if on else 3,1)[0]==0,'The mouse did not confirm the LED command.')
+        require(self.dpi()==self.orig,'Stopped because the DPI changed during use.')
 
     def restore(self):
         issues = []
@@ -191,21 +192,21 @@ class Session:
             try:
                 self.ask(9,7,0,self.last,3,1)
             except Exception:
-                issues.append('Nie potwierdzono zgaszenia.')
+                issues.append('Could not confirm that the LED turned off.')
         if self.switched:
             try:
                 self.ask(13,1,1)
                 time.sleep(.15)
-                require(self.mode()==1 and self.dpi()==self.orig,'Tryb lub DPI.')
+                require(self.mode()==1 and self.dpi()==self.orig,'Control mode or DPI mismatch.')
             except Exception:
-                issues.append('Nie potwierdzono powrotu do profilu myszy.')
+                issues.append('Could not confirm that the onboard profile was restored.')
         self.p.close()
         if issues:
-            raise RuntimeError(' '.join(issues)+' Wyłącz i włącz mysz, sprawdź profil.')
+            raise RuntimeError(' '.join(issues)+' Turn the mouse off and back on, then check your profile.')
 
 def connect():
     all_paths = paths()
-    last = 'Nie wykryto myszy. Podłącz ją kablem lub wybudź i sprawdź odbiornik.'
+    last = 'Mouse not found. Connect a USB cable or wake the mouse and check the receiver.'
     for pid in PORTS:
         for path in all_paths:
             if f'vid_046d&pid_{pid:04x}' not in path.lower():
@@ -229,9 +230,9 @@ RUNKEY = r'Software\Microsoft\Windows\CurrentVersion\Run'
 APP = 'LogiLED-Superlight2SE'
 def start_command(host):
     exe = Path(sys.executable).with_name('pythonw.exe')
-    require(exe.exists(),'Potrzebny jest pythonw.exe z instalacji Pythona dla Windows.')
+    require(exe.exists(),'Starting at sign-in requires pythonw.exe from Python for Windows.')
     cmd = subprocess.list2cmdline([str(exe),str(Path(__file__).resolve()),'--start']+(['--host'] if host else []))
-    require(len(cmd)<260,'Przenieś plik do folderu o krótszej ścieżce i spróbuj ponownie.')
+    require(len(cmd)<260,'Move the script to a shorter path and try again.')
     return cmd
 
 def startup_value():
@@ -245,6 +246,7 @@ def startup_value():
 # while the Tk panel is withdrawn. Tk already runs the Windows message pump.
 import struct
 from pathlib import PureWindowsPath
+# Keep the original window class and settings path for existing installations.
 TRAY_CLASS='LogiLED.Superlight2SE.Palette4'
 CALLBACK=0x8000+41
 OPEN_PANEL=CALLBACK+1
@@ -271,7 +273,7 @@ def startup_status():
 
 def set_login(expected,enable):
     require(startup_status()==expected and expected in ('on','off','old'),
-            'Wpis Autostartu zmienił się. Sprawdź ustawienia ponownie.')
+            'The startup entry changed. Check your startup settings and try again.')
     with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER,RUNKEY,0,winreg.KEY_SET_VALUE) as key:
         if enable:
             winreg.SetValueEx(key,APP,0,winreg.REG_SZ,start_command(True))
@@ -351,7 +353,7 @@ class Tray:
         try:
             if not registerClass(C.byref(self.wc)):raise C.WinError(C.get_last_error())
             self.registered=True
-            self.hwnd=createWindow(0x80,TRAY_CLASS,'LogiLED 4',0x80000000,0,0,0,0,None,None,self.instance,None)
+            self.hwnd=createWindow(0x80,TRAY_CLASS,f'LogiLED v{VERSION}',0x80000000,0,0,0,0,None,None,self.instance,None)
             if not self.hwnd:raise C.WinError(C.get_last_error())
             raw=icon_bytes()
             self.owned=createIcon(C.create_string_buffer(raw),len(raw),1,0x30000,32,32,0)
@@ -362,7 +364,7 @@ class Tray:
             d.flags=7
             d.callback=CALLBACK
             d.icon=self.owned or loadIcon(None,32512)
-            d.tip='LogiLED  ·  Panel i opcje pod prawym przyciskiem'
+            d.tip='LogiLED  ·  Click to open. Right-click for options.'
             self.add()
         except Exception:
             self.close()
@@ -403,10 +405,10 @@ class Tray:
         menu=createPopup()
         if not menu:return 'show'
         try:
-            addItem(menu,0,1,'Otwórz panel')
-            addItem(menu,0,2,'Zatrzymaj światło' if running else 'Włącz światło')
+            addItem(menu,0,1,'Open panel')
+            addItem(menu,0,2,'Turn light off' if running else 'Turn light on')
             addItem(menu,0x800,0,None)
-            addItem(menu,0,3,'Zakończ LogiLED')
+            addItem(menu,0,3,'Quit LogiLED')
             xy=(INT*2)()
             getCursor(xy)
             foreground(self.hwnd)
@@ -429,9 +431,9 @@ class Tray:
             unregisterClass(TRAY_CLASS,self.instance)
             self.registered=False
 
-NAMES = ['Biały','Pomarańcz','Zielony','Żółty','Fuksja']
+NAMES = ['White','Orange','Green','Yellow','Fuchsia']
 COLORS = ['#F8FAFF','#FF963D','#70EBAD','#FFDE46','#F358DD']
-MODES = ['Stały','Po kolei','Losowo','Miganie','Dwa kolory']
+MODES = ['Solid','Cycle','Shuffle','Blink','Two colors']
 TIMES = [1,2,3,5,10,15,30,60]
 DELAYS = [0,5,15,30,60,120]
 DEFAULTS = (5,0,3,1,0)
@@ -453,7 +455,7 @@ def load():
     return DEFAULTS
 
 def save(vals):
-    require(valid(vals),'Sprawdź ustawienia.')
+    require(valid(vals),'Check your settings.')
     p = prefpath()
     p.parent.mkdir(parents=True,exist_ok=True)
     tmp=p.with_suffix('.tmp')
@@ -461,7 +463,7 @@ def save(vals):
     tmp.replace(p)
 
 def effect(opt,step,prev=None):
-    require(valid(opt),'Ustawienia poza zakresem.')
+    require(valid(opt),'Settings are out of range.')
     first,mode,seconds,second,_=opt
     slot,on=first,True
     if mode==1:
@@ -537,7 +539,7 @@ def worker(events,stop,changes,test,host,opt):
                 failure=str(exc)
             else:
                 retry=True
-                events.put(('status','Wybudź mysz lub podłącz ją ponownie. Kolejna próba za 6 s.'))
+                events.put(('status','Wake or reconnect the mouse. Retrying in 6 seconds.'))
         except Exception as exc:
             failure=str(exc)
         finally:
@@ -548,16 +550,16 @@ def worker(events,stop,changes,test,host,opt):
                     else:failure=((failure or '')+' '+str(exc)).strip()
         if not retry or failure or stop.wait(6):break
     if pending and not failure:
-        failure='Brak potwierdzenia powrotu do profilu. Wyłącz i włącz mysz.'
+        failure='Could not verify the onboard profile. Turn the mouse off and back on.'
     if failure:events.put(('error',failure))
-    elif test and not stop.is_set():events.put(('done','Koniec testu 1–5. Sprawdź, czy podgląd pasuje do kolorów diody.'))
-    else:events.put(('done','Zatrzymano. Autostart można wyłączyć oddzielnie.'))
+    elif test and not stop.is_set():events.put(('done','Test complete. Did the five colors match the preview?'))
+    else:events.put(('done','Light off. You can disable startup separately.'))
 
 def main():
     root=tk.Tk()
     root.withdraw()
     if sys.platform!='win32':
-        messagebox.showinfo('LogiLED','Ta wersja wymaga Windows.')
+        messagebox.showinfo('LogiLED','This version requires Windows.')
         return
     mutex=makeMutex(None,0,r'Local\LogiLED_Superlight2SE_2')
     if not mutex or C.get_last_error()==183:
@@ -565,21 +567,21 @@ def main():
         if existing:
             if '--start' not in sys.argv:post(existing,OPEN_PANEL,0,0)
         elif '--start' not in sys.argv:
-            messagebox.showinfo('LogiLED','Zamknij poprzedni program LogiLED i otwórz tę wersję ponownie.')
+            messagebox.showinfo('LogiLED','Quit the previous copy of LogiLED and open this one again.')
         return
     try:
         tray=Tray()
     except Exception as exc:
         tray=None
         tray_error=str(exc)
-    root.title('LogiLED   /   Paleta 4.0')
+    root.title(f'LogiLED   /   v{VERSION}')
     bg,panel,fg,muted,accent='#111016','#242130','#f7f5ff','#bcb7cc','#ceb0ff'
     root.configure(bg=bg,padx=22,pady=14)
     root.resizable(False,False)
     opt=load()
     first,mode,seconds,second,timer=[tk.IntVar(value=v) for v in opt]
     host=tk.BooleanVar(value='--host' in sys.argv)
-    msg=tk.StringVar(value='Zamknij G HUB i kartę testu. Wybudź mysz i wybierz „Test 1–5”.')
+    msg=tk.StringVar(value='Quit G HUB and close other LED tools. Wake the mouse and select Test 1–5.')
     events,changes,stop=queue.Queue(),queue.Queue(),threading.Event()
     running=closing=testing=False
     job=None
@@ -610,11 +612,11 @@ def main():
         nonlocal job
         job=None
         try:save(choice())
-        except Exception as exc:msg.set('Błąd zapisu ustawień. '+str(exc))
+        except Exception as exc:msg.set('Could not save settings. '+str(exc))
         if running and not testing and not stop.is_set(): changes.put(choice())
     def preview(slot,on=True):
         color=COLORS[slot-1] if on else '#70697a'
-        state.configure(text=f'●  {slot}  '+(NAMES[slot-1] if on else 'Przerwa'),fg=color)
+        state.configure(text=f'●  {slot}  '+(NAMES[slot-1] if on else 'Off'),fg=color)
     def paint(*args):
         nonlocal job
         if mode.get()==4 and first.get()==second.get():
@@ -633,7 +635,7 @@ def main():
         nonlocal running,testing
         if running:return
         if not host.get():
-            if not messagebox.askyesno('Tryb komputera','Jeśli mysz używa pamięci wewnętrznej, czy pozwalasz na chwilowe sterowanie z komputera? Może to wpłynąć na działanie przycisków. Stop przywraca poprzedni tryb.'):
+            if not messagebox.askyesno('Host mode','Allow LogiLED to switch the mouse to host mode temporarily? This can change button behavior. Stop attempts to restore the previous mode.'):
                 return
             host.set(True)
         running,testing=True,test
@@ -641,11 +643,11 @@ def main():
         while not changes.empty():changes.get_nowait()
         for w in (run,trial,check):w.configure(state='disabled')
         end.configure(state='normal')
-        msg.set('Łączę z myszą…')
+        msg.set('Connecting to the mouse…')
         threading.Thread(target=worker,args=(events,stop,changes,test,host.get(),choice()),daemon=False).start()
     def halt(*_):
         if running:
-            msg.set('Zatrzymuję. Nie odłączaj myszy.')
+            msg.set('Stopping. Keep the mouse connected.')
             stop.set()
     def quit_app():
         nonlocal closing
@@ -667,7 +669,7 @@ def main():
             root.withdraw()
         else:
             show_panel()
-            msg.set('Brak ikony w zasobniku. Użyj „Zakończ”, aby zamknąć program.')
+            msg.set('Tray icon unavailable. Select Quit to close the app.')
 
     def minimize(event):
         if event.widget is root and root.state()=='iconic' and tray and tray.installed:
@@ -679,30 +681,30 @@ def main():
         if attempt<9:root.after(1300,lambda:repair(attempt+1))
         else:
             show_panel()
-            msg.set('Windows nie udostępnił ikony. Panel pozostaje otwarty.')
+            msg.set('Windows could not show the tray icon. The panel will stay open.')
 
     def change_startup():
         try:
             state0=startup_status()
             if state0=='unknown':
-                raise RuntimeError('Wpis innego programu. Wyłącz Autostart w starej wersji LogiLED.')
+                raise RuntimeError('Unrecognized startup entry. Disable startup in the previous version of LogiLED first.')
             enable=state0!='on'
             if enable:
-                prompt=('Zastąpić poprzedni wpis LogiLED nową wersją?' if state0=='old'
-                        else 'Włączyć LogiLED po zalogowaniu na tym koncie?')
-                if not messagebox.askyesno('Start z Windows',prompt+'\n\nProgram uruchomi oświetlenie w tle z ostatnimi ustawieniami i pozwoleniem na tryb komputera. Zachowaj plik w tym folderze.'):return
+                prompt=('Replace the previous LogiLED startup entry with this version?' if state0=='old'
+                        else 'Start LogiLED when you sign in to this Windows account?')
+                if not messagebox.askyesno('Start at sign-in',prompt+'\n\nLogiLED will start in the tray with your saved settings and permission to use host mode. Keep the script in this folder.'):return
                 save(choice())
             set_login(state0,enable)
             startup_text()
             if enable:
-                msg.set('Autostart włączony. Kliknij „Schowaj”, by zostawić światło w tle.')
-        except Exception as exc:messagebox.showerror('Autostart',str(exc))
+                msg.set('Startup enabled. Select Hide to keep the light running in the tray.')
+        except Exception as exc:messagebox.showerror('Startup',str(exc))
 
     def startup_text(available=False):
         try:kind=startup_status()
         except Exception:kind='unknown'
-        title={'on':'Wyłącz Autostart','old':'Przenieś Autostart','off':'Włącz Autostart','unknown':'Sprawdź Autostart'}[kind]
-        desc={'on':'Po zalogowaniu w tle','old':'Wykryto starszą wersję','off':'Po włączeniu światła','unknown':'Sprawdź starą wersję'}[kind]
+        title={'on':'Disable startup','old':'Update startup','off':'Enable startup','unknown':'Check startup'}[kind]
+        desc={'on':'Starts in the tray at sign-in','old':'Previous version detected','off':'Available once the light is on','unknown':'Check the previous version'}[kind]
         auto.configure(text=title,state='normal' if available or kind in ('on','unknown') else 'disabled')
         startup_label.configure(text=desc)
 
@@ -731,11 +733,11 @@ def main():
                 slot,on,detail=data
                 preview(slot,on)
                 msg.set(detail+('   ·   Test '+str(slot)+' / 5' if testing else '    ·    '+MODES[mode.get()]))
-                if tray:tray.tip(NAMES[slot-1] if on else 'Przerwa')
+                if tray:tray.tip(NAMES[slot-1] if on else 'Off')
                 if not testing:auto.configure(state='normal')
             else:
                 msg.set(data)
-                if tray:tray.tip('Błąd · otwórz panel' if kind=='error' else ('Czekam na mysz' if kind=='status' else 'Zatrzymano'))
+                if tray:tray.tip('Error · open the panel' if kind=='error' else ('Waiting for the mouse' if kind=='status' else 'Stopped'))
                 if kind in ('error','done'):
                     running=False
                     for w in (run,trial,check):w.configure(state='normal')
@@ -754,47 +756,47 @@ def main():
         root.after(160,poll)
     head=row()
     label(head,'LogiLED',20,fg,True).pack(side='left')
-    label(head,'PRO X SUPERLIGHT 2 SE    /    4.0',10,accent,True).pack(side='right')
+    label(head,f'{MODEL}    /    v{VERSION}',10,accent,True).pack(side='right')
     line=row()
-    label(line,'KOLOR DIODY    /    1 – 5',10,muted,True).pack(side='left')
+    label(line,'LED COLOR    /    1 – 5',10,muted,True).pack(side='left')
     state=label(line,'',12,accent,True)
     state.pack(side='right')
     pal=row()
     swatches=[btn(pal,f'{i}  {v}',lambda i=i:first.set(i)) for i,v in enumerate(NAMES,1)]
     for b in swatches:b.pack_configure(fill='x',expand=True)
-    label(row(),'EFEKT',10,muted,True).pack(side='left')
+    label(row(),'EFFECT',10,muted,True).pack(side='left')
     eff=row()
     modes=[btn(eff,v,lambda i=i:mode.set(i)) for i,v in enumerate(MODES)]
     for b in modes:b.pack_configure(fill='x',expand=True)
     sets=row(7)
-    label(sets,'Zmiana co').pack(side='left')
+    label(sets,'Interval').pack(side='left')
     speed=menu(sets,seconds,TIMES,lambda v:f'{v} s')
-    label(sets,'Drugi').pack(side='left')
+    label(sets,'Second').pack(side='left')
     other=menu(sets,second,range(1,6),lambda v:NAMES[v-1])
-    label(sets,'Wyłącz po').pack(side='left')
-    menu(sets,timer,DELAYS,lambda v:f'{v} min' if v else 'Nigdy')
-    check=tk.Checkbutton(root,text='Pozwól przełączyć mysz na tryb komputera',variable=host,
+    label(sets,'Turn off after').pack(side='left')
+    menu(sets,timer,DELAYS,lambda v:f'{v} min' if v else 'Never')
+    check=tk.Checkbutton(root,text='Allow temporary host mode',variable=host,
        font=('Segoe UI',10,'bold'),bg=bg,fg=fg,activebackground=bg,activeforeground=fg,
        selectcolor='#443755',anchor='w')
     check.pack(fill='x',pady=(7,0))
     wrap=int(540*root.winfo_fpixels('1i')/96)
-    label(root,'W tym trybie przyciski mogą działać inaczej. Program kontroluje DPI i przy zatrzymaniu próbuje przywrócić poprzedni tryb.',10,muted,wraplength=wrap,justify='left',anchor='w').pack(fill='x',pady=3)
+    label(root,'Host mode may change button behavior. LogiLED checks DPI and tries to restore the previous mode when you stop.',10,muted,wraplength=wrap,justify='left',anchor='w').pack(fill='x',pady=3)
     controls=row(7)
     trial=btn(controls,'Test 1–5',lambda:launch(True))
-    run=btn(controls,'Włącz',lambda:launch(False),True)
+    run=btn(controls,'Turn on',lambda:launch(False),True)
     end=btn(controls,'Stop  ·  Esc',halt)
     end.configure(state='disabled')
     for b in (trial,run,end):b.pack_configure(fill='x',expand=True)
     label(root,'',10,accent,True,textvariable=msg,justify='left',anchor='w',wraplength=wrap,height=3).pack(fill='x')
     bar=row()
-    auto=btn(bar,'Autostart',change_startup)
+    auto=btn(bar,'Startup',change_startup)
     startup_label=label(bar)
     startup_label.pack(side='left')
     startup_text()
     nav=row(4)
-    if tray:btn(nav,'Schowaj',hide_panel,True)
-    btn(nav,'Zakończ',quit_app)
-    label(root,'Krzyżyk chowa panel obok zegara. Kliknij ikonę, aby wrócić, lub użyj prawego przycisku, aby zakończyć. Ustawienia zapisują się na komputerze.' if tray else 'Ikona niedostępna. Zamknij aplikację przyciskiem Zakończ.',9,muted,wraplength=wrap,justify='left',anchor='w').pack(fill='x',pady=5)
+    if tray:btn(nav,'Hide',hide_panel,True)
+    btn(nav,'Quit',quit_app)
+    label(root,'Closing the panel hides it in the tray. Click the tray icon to reopen it or right-click to quit. Settings are saved on this PC.' if tray else 'Tray icon unavailable. Select Quit to close the app.',9,muted,wraplength=wrap,justify='left',anchor='w').pack(fill='x',pady=5)
     for var in (first,mode,seconds,second,timer):var.trace_add('write',paint)
     for n in range(1,6):root.bind(str(n),lambda e,n=n:first.set(n))
     root.bind('<Escape>',halt)
@@ -808,7 +810,7 @@ def main():
         root.after(500,lambda:launch(False))
     else:
         show_panel()
-        if not tray:msg.set('Błąd ikony. '+tray_error)
+        if not tray:msg.set('Tray icon error. '+tray_error)
     try:
         poll()
         root.mainloop()
