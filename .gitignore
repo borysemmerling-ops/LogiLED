@@ -1,0 +1,10 @@
+__pycache__/
+*.py[cod]
+.venv/
+paleta.json
+*.tmp
+*.log
+.vscode/
+.idea/
+Thumbs.db
+.DS_Store
