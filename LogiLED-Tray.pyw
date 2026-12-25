@@ -11,7 +11,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 MODEL = 'PRO X SUPERLIGHT 2 SE'
 PORTS = {0xc09b: 255, 0xc547: 1}
 HANDLE, DWORD, WORD, PTR = C.c_void_p, C.c_uint32, C.c_uint16, C.c_void_p
@@ -263,7 +263,7 @@ def known_startup(value,cmd):
     path=PureWindowsPath(m[3] or m[4])
     if not exe.is_absolute() or not path.is_absolute() or exe.name.lower()!='pythonw.exe':
         return 'unknown'
-    if path.name.lower() in ('logiled-paleta.pyw','logiled.pyw','logiled-tray.pyw'):
+    if path.name.lower() in ('logiled-paleta.pyw','logiled.pyw','logiled-tray.pyw','logiled-ghub.pyw'):
         return 'old'
     return 'unknown'
 
